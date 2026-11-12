@@ -1,33 +1,54 @@
-import { applications } from "../data/application.js";
+import Application from "../models/application.js";
+import User from "../models/user.js";
 import ApiError from "../Error/ApiError.js";
 
-export const getApplications = (req, res, next) => {
-    try {
-        const { status, search } = req.query;
+export const getApplications = async (req, res, next) => {
 
-        let filteredApplications = [...applications];
+    try {
+
+        const {
+            status,
+            search,
+            owner,
+            page = 1,
+            limit = 10
+        } = req.query;
+
+        const currentPage = Math.max(1, parseInt(page, 10) || 1);
+        const pageLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+
+        const filter = {};
 
         if (status) {
-            filteredApplications = filteredApplications.filter(
-                (app) =>
-                    String(app.status ?? "").toLowerCase() ===
-                    status.toLowerCase()
-            );
+            filter.status = status;
+        }
+
+        if (owner) {
+            filter.owner = owner;
         }
 
         if (search) {
-            filteredApplications = filteredApplications.filter(
-                (app) =>
-                    String(app.company ?? "")
-                        .toLowerCase()
-                        .includes(search.toLowerCase())
-            );
+            filter.company = {
+                $regex: search,
+                $options: "i"
+            };
         }
+
+        const total = await Application.countDocuments(filter);
+
+        const applications = await Application.find(filter)
+            .populate("owner", "name email")
+            .sort({ createdAt: -1 })
+            .skip((currentPage - 1) * pageLimit)
+            .limit(pageLimit);
 
         res.status(200).json({
             success: true,
-            count: filteredApplications.length,
-            data: filteredApplications
+            total,
+            page: currentPage,
+            limit: pageLimit,
+            totalPages: Math.ceil(total / pageLimit),
+            data: applications
         });
 
     } catch (error) {
@@ -35,124 +56,200 @@ export const getApplications = (req, res, next) => {
     }
 };
 
-export const getApplicationById = (req, res) => {
-    const id = Number(req.params.id);
+export const getApplicationById = async (req, res, next) => {
 
-    const application = applications.find(
-        app => app.id === id
-    );
+    try {
 
-    if (!application) {
-        throw new ApiError(404, "Application not found");
+        const application = await Application.findById(req.params.id)
+            .populate("owner", "name email");
+
+        if (!application) {
+            throw new ApiError(404, "Application not found");
+        }
+
+        res.status(200).json({
+            success: true,
+            data: application
+        });
+
+    } catch (error) {
+        next(error);
     }
-
-    res.status(200).json({
-        success: true,
-        data: application
-    });
 };
 
-export const createApplication = (req, res) => {
-    const newApplication = {
-        id: applications.length > 0
-            ? Math.max(...applications.map(app => app.id)) + 1
-            : 1,
+export const createApplication = async (req, res, next) => {
 
-        company: req.body.company.trim(),
-        role: req.body.role.trim(),
-        status: req.body.status,
-        location: req.body.location || "",
-        appliedDate: req.body.appliedDate || new Date().toISOString().slice(0, 10)
-    };
+    try {
 
-    applications.push(newApplication);
+        const application = await Application.create(req.body);
 
-    res.status(201).json({
-        success: true,
-        message: "Application created successfully",
-        data: newApplication
-    });
+        const populatedApplication = await Application.findById(application._id)
+            .populate("owner", "name email");
+
+        res.status(201).json({
+            success: true,
+            data: populatedApplication
+        });
+
+    } catch (error) {
+        next(error);
+    }
 };
 
-export const updateApplication = (req, res) => {
-    const id = Number(req.params.id);
+export const updateApplication = async (req, res, next) => {
 
-    const application = applications.find(
-        app => app.id === id
-    );
+    try {
 
-    if (!application) {
-        throw new ApiError(404, "Application not found");
+        const allowedFields = [
+            "company",
+            "role",
+            "status",
+            "location",
+            "appliedDate",
+            "salary"
+        ];
+
+        const updates = {};
+
+        Object.keys(req.body).forEach((key) => {
+
+            if (allowedFields.includes(key)) {
+                updates[key] = req.body[key];
+            }
+
+        });
+
+        if (Object.keys(updates).length === 0) {
+            throw new ApiError(400, "No valid fields provided");
+        }
+
+        const application = await Application.findByIdAndUpdate(
+            req.params.id,
+            updates,
+            {
+                new: true,
+                runValidators: true
+            }
+        ).populate("owner", "name email");
+
+        if (!application) {
+            throw new ApiError(404, "Application not found");
+        }
+
+        res.status(200).json({
+            success: true,
+            data: application
+        });
+
+    } catch (error) {
+        next(error);
     }
-
-    const allowedFields = [
-        "company",
-        "role",
-        "status",
-        "location",
-        "appliedDate"
-    ];
-
-    const updates = Object.keys(req.body);
-
-    if (
-        updates.length === 0 ||
-        updates.some(field => !allowedFields.includes(field))
-    ) {
-        throw new ApiError(400, "Invalid or empty update fields");
-    }
-
-    const { company, role, status, location, appliedDate } = req.body;
-
-    if (company !== undefined &&
-        (typeof company !== "string" || !company.trim())) {
-        throw new ApiError(400, "Company must be a non-empty string");
-    }
-
-    if (role !== undefined &&
-        (typeof role !== "string" || !role.trim())) {
-        throw new ApiError(400, "Role must be a non-empty string");
-    }
-
-    if (status !== undefined &&
-        !["Applied", "Interview", "Selected", "Rejected"].includes(status)) {
-        throw new ApiError(400, "Invalid application status");
-    }
-
-    if (location !== undefined && typeof location !== "string") {
-        throw new ApiError(400, "Location must be a string");
-    }
-
-    if (appliedDate !== undefined &&
-        (typeof appliedDate !== "string" || Number.isNaN(Date.parse(appliedDate)))) {
-        throw new ApiError(400, "Applied date must be valid");
-    }
-
-    Object.assign(application, {
-        ...req.body,
-        ...(company !== undefined ? { company: company.trim() } : {}),
-        ...(role !== undefined ? { role: role.trim() } : {})
-    });
-
-    res.status(200).json({
-        success: true,
-        message: "Application updated successfully",
-        data: application
-    });
 };
 
-export const deleteApplication = (req, res) => {
-    const id = Number(req.params.id);
+export const deleteApplication = async (req, res, next) => {
 
-    const index = applications.findIndex(
-        app => app.id === id
-    );
+    try {
 
-    if (index === -1) {
-        throw new ApiError(404, "Application not found");
+        const application = await Application.findByIdAndDelete(
+            req.params.id
+        );
+
+        if (!application) {
+            throw new ApiError(404, "Application not found");
+        }
+
+        res.status(204).send();
+
+    } catch (error) {
+        next(error);
     }
+};
 
-    applications.splice(index, 1);
+export const addNote = async (req, res, next) => {
 
-    res.status(204).send();
+    try {
+
+        const { text } = req.body;
+
+        if (!text || !text.trim()) {
+            throw new ApiError(400, "Note text is required", {
+                text: "Note text is required"
+            });
+        }
+
+        const application = await Application.findByIdAndUpdate(
+            req.params.id,
+            {
+                $push: {
+                    notes: {
+                        text: text.trim()
+                    }
+                }
+            },
+            {
+                new: true,
+                runValidators: true
+            }
+        ).populate("owner", "name email");
+
+        if (!application) {
+            throw new ApiError(404, "Application not found");
+        }
+
+        res.status(201).json({
+            success: true,
+            data: application
+        });
+
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getApplicationStats = async (req, res, next) => {
+
+    try {
+
+        const stats = await Application.aggregate([
+
+            {
+                $match: {}
+            },
+
+            {
+                $group: {
+                    _id: "$status",
+
+                    count: {
+                        $sum: 1
+                    },
+
+                    averageOfferSalary: {
+                        $avg: {
+                            $cond: [
+                                { $eq: ["$status", "Offer"] },
+                                "$salary",
+                                null
+                            ]
+                        }
+                    }
+                }
+            },
+
+            {
+                $sort: {
+                    count: -1
+                }
+            }
+
+        ]);
+
+        res.status(200).json({
+            success: true,
+            data: stats
+        });
+
+    } catch (error) {
+        next(error);
+    }
 };
