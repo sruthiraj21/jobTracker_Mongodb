@@ -1,5 +1,4 @@
 import Application from "../models/application.js";
-import User from "../models/user.js";
 import ApiError from "../Error/ApiError.js";
 
 export const getApplications = async (req, res, next) => {
@@ -9,7 +8,6 @@ export const getApplications = async (req, res, next) => {
         const {
             status,
             search,
-            owner,
             page = 1,
             limit = 10
         } = req.query;
@@ -17,14 +15,13 @@ export const getApplications = async (req, res, next) => {
         const currentPage = Math.max(1, parseInt(page, 10) || 1);
         const pageLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
 
-        const filter = {};
+        // Only logged-in user's applications
+        const filter = {
+            owner: req.user.id
+        };
 
         if (status) {
             filter.status = status;
-        }
-
-        if (owner) {
-            filter.owner = owner;
         }
 
         if (search) {
@@ -60,8 +57,10 @@ export const getApplicationById = async (req, res, next) => {
 
     try {
 
-        const application = await Application.findById(req.params.id)
-            .populate("owner", "name email");
+        const application = await Application.findOne({
+            _id: req.params.id,
+            owner: req.user.id
+        }).populate("owner", "name email");
 
         if (!application) {
             throw new ApiError(404, "Application not found");
@@ -81,7 +80,10 @@ export const createApplication = async (req, res, next) => {
 
     try {
 
-        const application = await Application.create(req.body);
+        const application = await Application.create({
+            ...req.body,
+            owner: req.user.id
+        });
 
         const populatedApplication = await Application.findById(application._id)
             .populate("owner", "name email");
@@ -123,8 +125,11 @@ export const updateApplication = async (req, res, next) => {
             throw new ApiError(400, "No valid fields provided");
         }
 
-        const application = await Application.findByIdAndUpdate(
-            req.params.id,
+        const application = await Application.findOneAndUpdate(
+            {
+                _id: req.params.id,
+                owner: req.user.id
+            },
             updates,
             {
                 new: true,
@@ -146,13 +151,16 @@ export const updateApplication = async (req, res, next) => {
     }
 };
 
+
+// DELETE APPLICATION
 export const deleteApplication = async (req, res, next) => {
 
     try {
 
-        const application = await Application.findByIdAndDelete(
-            req.params.id
-        );
+        const application = await Application.findOneAndDelete({
+            _id: req.params.id,
+            owner: req.user.id
+        });
 
         if (!application) {
             throw new ApiError(404, "Application not found");
@@ -171,14 +179,15 @@ export const addNote = async (req, res, next) => {
 
         const { text } = req.body;
 
-        if (!text || !text.trim()) {
-            throw new ApiError(400, "Note text is required", {
-                text: "Note text is required"
-            });
+        if (typeof text !== "string" || !text.trim()) {
+            throw new ApiError(400, "Note text is required");
         }
 
-        const application = await Application.findByIdAndUpdate(
-            req.params.id,
+        const application = await Application.findOneAndUpdate(
+            {
+                _id: req.params.id,
+                owner: req.user.id
+            },
             {
                 $push: {
                     notes: {
@@ -213,7 +222,9 @@ export const getApplicationStats = async (req, res, next) => {
         const stats = await Application.aggregate([
 
             {
-                $match: {}
+                $match: {
+                    owner: new mongoose.Types.ObjectId(req.user.id)
+                }
             },
 
             {
